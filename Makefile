@@ -14,13 +14,13 @@ ifeq ($(SERIAL_PORT),)
 endif
 
 
-SUPPORTED_PLATFORMS = BOARD_PCA10059 BOARD_MDK_DONGLE BOARD_MDK_CONNECTKIT BOARD_XIAO_NRF52840
+SUPPORTED_PLATFORMS = BOARD_PCA10059 BOARD_DAWN_RECEIVER2 BOARD_MDK_DONGLE BOARD_MDK_CONNECTKIT BOARD_XIAO_NRF52840
 
 ifeq ($(filter $(PLATFORM), $(SUPPORTED_PLATFORMS)),)
     $(error "PLATFORM not in $(SUPPORTED_PLATFORMS)")
 endif
 
-ifeq ($(PLATFORM),BOARD_PCA10059)
+ifneq ($(filter $(PLATFORM),BOARD_PCA10059 BOARD_DAWN_RECEIVER2),)
     LINKER_FILE := config/pca10059/pca10059.ld
     CONF_DIR := config/pca10059
 
@@ -41,6 +41,10 @@ ifeq ($(PLATFORM),BOARD_PCA10059)
 	CFLAGS += -fno-builtin -fshort-enums
 	CFLAGS += -DPA_ENABLED
 
+ifeq ($(PLATFORM),BOARD_DAWN_RECEIVER2)
+	CFLAGS += -DBOARD_DAWN_RECEIVER2
+endif
+
 	# C++ flags common to all targets
 	CXXFLAGS += $(OPT)
 	# Assembler flags common to all targets
@@ -54,6 +58,10 @@ ifeq ($(PLATFORM),BOARD_PCA10059)
 	ASMFLAGS += -DCONFIG_GPIO_AS_PINRESET
 	ASMFLAGS += -DFLOAT_ABI_HARD
 	ASMFLAGS += -DNRF52840_XXAA
+
+ifeq ($(PLATFORM),BOARD_DAWN_RECEIVER2)
+	ASMFLAGS += -DBOARD_DAWN_RECEIVER2
+endif
 
 	SRC_FILES += $(SDK_ROOT)/components/libraries/timer/app_timer2.c
 	SRC_FILES += $(SDK_ROOT)/components/libraries/timer/drv_rtc.c
@@ -388,6 +396,11 @@ ifeq ($(PLATFORM),BOARD_PCA10059)
 	cp $(OUTPUT_DIRECTORY)/nrf52840_xxaa.hex $(DIST_DIRECTORY)/butterfly.hex
 	$(NRFUTIL) pkg generate --hw-version 52 --sd-req 0x00 --debug-mode --application $(OUTPUT_DIRECTORY)/nrf52840_xxaa.hex $(DIST_DIRECTORY)/butterfly-fwupgrade.zip
 endif
+ifeq ($(PLATFORM),BOARD_DAWN_RECEIVER2)
+	mkdir -p $(DIST_DIRECTORY)
+	cp $(OUTPUT_DIRECTORY)/nrf52840_xxaa.hex $(DIST_DIRECTORY)/butterfly-dawn.hex
+	$(NRFUTIL) pkg generate --hw-version 52 --sd-req 0x00 --application-version 1 --app-boot-validation NO_VALIDATION --application $(OUTPUT_DIRECTORY)/nrf52840_xxaa.hex $(DIST_DIRECTORY)/butterfly-dawn-fwupgrade.zip
+endif
 ifeq ($(PLATFORM),BOARD_XIAO_NRF52840)
 	mkdir -p $(DIST_DIRECTORY)
 	cp $(OUTPUT_DIRECTORY)/nrf52840_xxaa.hex $(DIST_DIRECTORY)/butterfly-xiao.hex
@@ -427,6 +440,14 @@ ifeq ($(PLATFORM),BOARD_PCA10059)
 	@echo "Generating DFU package ..."
 	rm -f $(OUTPUT_DIRECTORY)/dfu.zip
 	$(NRFUTIL) pkg generate --hw-version 52 --sd-req 0x00 --debug-mode --application $(OUTPUT_DIRECTORY)/nrf52840_xxaa.hex $(OUTPUT_DIRECTORY)/dfu.zip
+	@echo "Flashing device ..."
+	$(NRFUTIL) dfu usb-serial -pkg $(OUTPUT_DIRECTORY)/dfu.zip -p $(SERIAL_PORT) -b 115200
+	@echo "Done :)"
+endif
+ifeq ($(PLATFORM),BOARD_DAWN_RECEIVER2)
+	@echo "Generating DFU package ..."
+	rm -f $(OUTPUT_DIRECTORY)/dfu.zip
+	$(NRFUTIL) pkg generate --hw-version 52 --sd-req 0x00 --application-version 1 --app-boot-validation NO_VALIDATION --application $(OUTPUT_DIRECTORY)/nrf52840_xxaa.hex $(OUTPUT_DIRECTORY)/dfu.zip
 	@echo "Flashing device ..."
 	$(NRFUTIL) dfu usb-serial -pkg $(OUTPUT_DIRECTORY)/dfu.zip -p $(SERIAL_PORT) -b 115200
 	@echo "Done :)"

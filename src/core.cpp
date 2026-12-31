@@ -1619,6 +1619,30 @@ void Core::processPhyInputMessage(whad::phy::PhyMsg msg) {
 
 #ifdef PA_ENABLED
 void Core::configurePowerAmplifier(bool enabled) {
+#ifdef BOARD_DAWN_RECEIVER2
+	/*
+	 * Dawn Receiver 2 (nRF52840 + SKY66112 FEM) control pins:
+	 *   P0.22 = CRX (LNA/RX enable) -> high for passive sniffing
+	 *   P0.24 = CTX (PA/TX enable)  -> low
+	 */
+	NRF_P0->PIN_CNF[22] = (GPIO_PIN_CNF_SENSE_Disabled << GPIO_PIN_CNF_SENSE_Pos)
+	                                    | (GPIO_PIN_CNF_DRIVE_S0S1 << GPIO_PIN_CNF_DRIVE_Pos)
+	                                    | (GPIO_PIN_CNF_PULL_Pulldown << GPIO_PIN_CNF_PULL_Pos)
+	                                    | (GPIO_PIN_CNF_INPUT_Connect << GPIO_PIN_CNF_INPUT_Pos)
+	                                    | (GPIO_PIN_CNF_DIR_Output << GPIO_PIN_CNF_DIR_Pos);
+	NRF_P0->PIN_CNF[24] = (GPIO_PIN_CNF_SENSE_Disabled << GPIO_PIN_CNF_SENSE_Pos)
+	                                    | (GPIO_PIN_CNF_DRIVE_S0S1 << GPIO_PIN_CNF_DRIVE_Pos)
+	                                    | (GPIO_PIN_CNF_PULL_Pulldown << GPIO_PIN_CNF_PULL_Pos)
+	                                    | (GPIO_PIN_CNF_INPUT_Connect << GPIO_PIN_CNF_INPUT_Pos)
+	                                    | (GPIO_PIN_CNF_DIR_Output << GPIO_PIN_CNF_DIR_Pos);
+	if (enabled) {
+		NRF_P0->OUTSET = (1ul << 22);  /* CRX / LNA on */
+		NRF_P0->OUTCLR = (1ul << 24);  /* CTX / PA off */
+	}
+	else {
+		NRF_P0->OUTCLR = (1ul << 22) | (1ul << 24);
+	}
+#else
 	NRF_P1->PIN_CNF[11] = (GPIO_PIN_CNF_SENSE_Disabled << GPIO_PIN_CNF_SENSE_Pos)
 	                                    | (GPIO_PIN_CNF_DRIVE_S0S1 << GPIO_PIN_CNF_DRIVE_Pos)
 	                                    | (GPIO_PIN_CNF_PULL_Pulldown << GPIO_PIN_CNF_PULL_Pos)
@@ -1635,6 +1659,7 @@ void Core::configurePowerAmplifier(bool enabled) {
 	else {
 		NRF_P1->OUTCLR =   (1ul << 11) | (1ul << 12);
 	}
+#endif
 }
 
 #endif
