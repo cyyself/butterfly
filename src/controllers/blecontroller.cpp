@@ -85,6 +85,10 @@ BLEController::BLEController(Radio *radio) : Controller(radio) {
 
     /* No retransmission (yet). */
     this->centralRetransmission = false;
+    this->connectionEventCountKnown = false;
+    this->anchorConfirmed = false;
+    this->lastEventPktValid = false;
+    this->provisionalEventSeen = false;
 }
 
 bool BLEController::deleteSequence(uint8_t id) {
@@ -500,7 +504,7 @@ void BLEController::clearConnectionUpdate() {
 	this->connectionUpdate.channelMap[4] = 0;
 }
 
-void BLEController::prepareConnectionUpdate(uint16_t instant, uint16_t hopInterval, uint8_t windowSize, uint8_t windowOffset,uint16_t latency) {
+void BLEController::prepareConnectionUpdate(uint16_t instant, uint16_t hopInterval, uint8_t windowSize, uint16_t windowOffset,uint16_t latency) {
 	this->connectionUpdate.type = UPDATE_TYPE_CONNECTION_UPDATE_REQUEST;
 	this->connectionUpdate.instant = instant;
 	this->connectionUpdate.hopInterval = hopInterval;
@@ -532,6 +536,7 @@ void BLEController::clearPhyUpdate(void) {
 }
 
 void BLEController::applyPhyUpdate(void) {
+	if (!this->connectionEventCountKnown) return;
 	if (this->phyUpdate.type != PHY_UPDATE_NONE &&
 	    (int16_t)(this->connectionEventCount - this->phyUpdate.instant) >= 0) {
         /* Update PHY. */
@@ -597,12 +602,20 @@ void BLEController::updateInjectedSequenceNumbers(uint8_t sn, uint8_t nesn) {
 }
 
 void BLEController::applyConnectionUpdate() {
+	if (!this->connectionEventCountKnown) return;
 	if (this->connectionUpdate.type != UPDATE_TYPE_NONE &&
 	    (int16_t)(this->connectionEventCount - this->connectionUpdate.instant) >= 0) {
 		if (this->connectionUpdate.type == UPDATE_TYPE_CONNECTION_UPDATE_REQUEST) {
+			uint16_t missedEvents = (uint16_t)(this->connectionEventCount - this->connectionUpdate.instant);
+			uint32_t oldInterval = (uint32_t)this->hopInterval * 1250UL;
+			uint32_t newInterval = (uint32_t)this->connectionUpdate.hopInterval * 1250UL;
+			uint32_t newAnchor = this->lastAnchorPoint + (uint32_t)this->connectionUpdate.windowOffset * 1250UL + (uint32_t)missedEvents * (newInterval - oldInterval);
 			this->updateHopInterval(this->connectionUpdate.hopInterval);
-			this->setAnchorPoint(this->lastAnchorPoint);
+			this->setAnchorPoint(newAnchor);
 			this->sync = false;
+			this->anchorConfirmed = false;
+			this->lastEventPktValid = false;
+			this->provisionalEventSeen = false;
 		}
 		else if (this->connectionUpdate.type == UPDATE_TYPE_CHANNEL_MAP_REQUEST) {
 			this->updateChannelsInUse(this->connectionUpdate.channelMap);
@@ -645,6 +658,9 @@ bool BLEController::stopConnection() {
 
 	// We are not synchronized anymore
 	this->sync = false;
+	this->anchorConfirmed = false;
+	this->lastEventPktValid = false;
+	this->provisionalEventSeen = false;
 	// We are not waiting for an update
 	this->clearConnectionUpdate();
 	this->clearPhyUpdate();
@@ -676,6 +692,8 @@ bool BLEController::connectionLost() {
 }
 
 bool BLEController::goToNextChannel() {
+	this->lastEventPktValid = false;
+	this->provisionalEventSeen = false;
 
 	if (this->controllerState != SNIFFING_ADVERTISEMENTS && this->controllerState != SCANNING) {
 		// If we have not observed at least one packet, increase desyncCounter by one, otherwise resets this counter
@@ -685,15 +703,7 @@ bool BLEController::goToNextChannel() {
 
             switch (this->connectionUpdate.type) {
 
-                // if we observed a channel map request, let's consider it has been applied and our counter was wrong
                 case UPDATE_TYPE_CHANNEL_MAP_REQUEST:
-                    {
-                        this->connectionEventCount = this->connectionUpdate.instant;
-                        this->updateChannelsInUse(this->connectionUpdate.channelMap);
-                        this->clearConnectionUpdate();
-                        int channel = this->nextChannel();
-                        this->setChannel(channel);
-                    }
                     break;
 
 
@@ -709,7 +719,7 @@ bool BLEController::goToNextChannel() {
                  **/
                 case UPDATE_TYPE_CONNECTION_UPDATE_REQUEST:
                     {
-                        if (this->controllerState == SNIFFING_CONNECTION && this->csa == CSA1) {
+                        if (!this->connectionEventCountKnown && this->controllerState == SNIFFING_CONNECTION && this->csa == CSA1) {
                             /* Compute old and new hop interval in microseconds. */
                             uint32_t now = this->connectionTimer->getLastTimestamp();
                             uint32_t oldInterval = this->hopInterval * 1250UL;
@@ -788,6 +798,9 @@ bool BLEController::goToNextChannel() {
                             this->lastPacketCount = this->packetCount;
                             this->packetCount = 0;
                             this->sync = false;
+                            this->anchorConfirmed = false;
+                            this->lastEventPktValid = false;
+                            this->provisionalEventSeen = false;
                             return true;
                         }
                     }
@@ -991,7 +1004,8 @@ void BLEController::start() {
                 20,
                 6,
                 0xffff, /* winOffset set to 0xffff, will wait a full hop sequence. */
-                0xff
+                0xff,
+                false
             );
 	}
 }
@@ -1553,7 +1567,7 @@ bool BLEController::newAdvertisingTransmission() {
 
 void BLEController::followConnection(
         ChanSelAlg csa, uint16_t hopInterval, uint8_t hopIncrement, uint8_t *channelMap,uint32_t accessAddress,
-        uint32_t crcInit, int masterSCA, uint16_t latency, uint16_t winOffset, uint8_t winSize)
+        uint32_t crcInit, int masterSCA, uint16_t latency, uint16_t winOffset, uint8_t winSize, bool connectionEventCountKnown)
 {
     // Transmit window starts at transmitDelay + transmitWindowOffset.
     unsigned long transmitWindow = 1250UL + (winOffset * 1250L);
@@ -1580,6 +1594,10 @@ void BLEController::followConnection(
 
 	this->packetCount = 0;
 	this->connectionEventCount = 0;
+	this->connectionEventCountKnown = connectionEventCountKnown;
+	this->anchorConfirmed = false;
+	this->lastEventPktValid = false;
+	this->provisionalEventSeen = false;
 
 	this->mdCount = 0;
 
@@ -1658,6 +1676,9 @@ bool BLEController::checkSynchronization() {
 
 		// We are not synchronized anymore
 		this->sync = false;
+		this->anchorConfirmed = false;
+		this->lastEventPktValid = false;
+		this->provisionalEventSeen = false;
 	
         // Send a connection lost event.
 		this->sendConnectionReport(CONNECTION_LOST);
@@ -2438,6 +2459,10 @@ void BLEController::initializeConnection() {
 
 	this->packetCount = 0;
 	this->connectionEventCount = 0;
+	this->connectionEventCountKnown = true;
+	this->anchorConfirmed = true;
+	this->lastEventPktValid = false;
+	this->provisionalEventSeen = false;
 
 	// Reset attack status
 	this->attackStatus.attack = BLE_ATTACK_NONE;
@@ -2552,6 +2577,8 @@ void BLEController::connectionInitiationAdvertisementProcessing(BLEPacket *pkt) 
 void BLEController::connectionInitiationConnectedProcessing(BLEPacket *pkt) {
 	if (!this->sync) {
 		this->sync = true;
+		this->lastEventPktValid = false;
+		this->provisionalEventSeen = false;
 
         bsp_board_led_on(0);
 
@@ -2567,6 +2594,9 @@ void BLEController::connectionInitiationConnectedSlaveProcessing(BLEPacket *pkt)
 
 	if (!this->sync) {
 		this->sync = true;
+		this->anchorConfirmed = true;
+		this->lastEventPktValid = false;
+		this->provisionalEventSeen = false;
 
 		this->setAnchorPoint(pkt->getTimestamp());
 		pkt->setConnectionHandle(0);
@@ -2639,7 +2669,8 @@ void BLEController::advertisementSniffingProcessing(BLEPacket *pkt) {
 			pkt->extractSCA(),
 			pkt->extractLatency(),
             pkt->extractWindowOffset(),
-            pkt->extractWindowSize()
+            pkt->extractWindowSize(),
+            true
 		);
 	}
 
@@ -2733,20 +2764,41 @@ void BLEController::slavePacketProcessing(BLEPacket *pkt) {
 }
 
 void BLEController::connectionSynchronizationProcessing(BLEPacket *pkt) {
-	// If we are not synchronized, we assume it is a Master packet
 	if (!this->sync) {
-		// Indicate that the sniffer is now synchronized
 		this->sync = true;
-
-		// Process the packet as a master's packet
-		this->masterPacketProcessing(pkt);
-
-		// Update the anchor point
 		this->setAnchorPoint(pkt->getTimestamp());
+		this->provisionalEventSeen = true;
+		this->lastEventPktValid = false;
+		pkt->updateSource(DIRECTION_UNKNOWN);
+		return;
 	}
 	else {
 		int32_t relativeTimestamp = (int32_t)(pkt->getTimestamp() - this->lastAnchorPoint);
-		if (relativeTimestamp < 100) {
+		int32_t anchorWindow = 100 + (int32_t)(((uint32_t)this->hopInterval * 1250UL) / 20000UL);
+		int32_t masterWindowEnd = (anchorWindow < BLE_IFS ? anchorWindow : BLE_IFS);
+		// Passive timing cannot distinguish a missed initial central packet from a peripheral response, so direction stays unknown until a known path confirms the anchor.
+		if (!this->anchorConfirmed) {
+			if (!this->provisionalEventSeen) {
+				this->provisionalEventSeen = true;
+				if (relativeTimestamp >= -anchorWindow && relativeTimestamp < masterWindowEnd) {
+					this->setAnchorPoint(pkt->getTimestamp());
+				}
+			}
+			pkt->updateSource(DIRECTION_UNKNOWN);
+			return;
+		}
+		Phy phy = this->radio->getPhy();
+		if (phy != BLE_1MBITS && phy != BLE_2MBITS) {
+			pkt->updateSource(DIRECTION_UNKNOWN);
+			this->lastEventPktValid = false;
+			return;
+		}
+		int32_t minResponseDelay = (phy == BLE_2MBITS ? 44 : 80) + BLE_IFS;
+		int32_t confirmedMasterEnd = minResponseDelay - anchorWindow;
+		if (confirmedMasterEnd > anchorWindow) {
+			confirmedMasterEnd = anchorWindow;
+		}
+		if (!this->lastEventPktValid && relativeTimestamp >= -anchorWindow && relativeTimestamp < confirmedMasterEnd) {
 		// If we received the packet before anchorPoint us, it's a master packet
 
 			// Process the packet as a master's packet
@@ -2755,16 +2807,43 @@ void BLEController::connectionSynchronizationProcessing(BLEPacket *pkt) {
 			// Update the anchor point
 			this->setAnchorPoint(pkt->getTimestamp());
 		}
-		else if (relativeTimestamp >= 100 && relativeTimestamp < 600) {
-		// If we received the packet between anchorPoint + 100us and anchorPoint + 600 us, it's a slave packet
-			if (this->controllerState != SIMULATING_SLAVE) {
-				this->slavePacketProcessing(pkt);
+		else if (this->lastEventPktValid && this->lastEventPktSource != DIRECTION_UNKNOWN) {
+			int32_t gap = (int32_t)(pkt->getTimestamp() - this->lastEventPktTimestamp);
+			int32_t expectedGap = (phy == BLE_2MBITS ? (44 + 4 * this->lastEventPktLength) : (80 + 8 * this->lastEventPktLength)) + BLE_IFS;
+			if (gap >= expectedGap - 120 && gap <= expectedGap + 120) {
+				if (this->lastEventPktSource == DIRECTION_MASTER_TO_SLAVE) {
+					if (this->controllerState != SIMULATING_SLAVE) {
+						this->slavePacketProcessing(pkt);
+					}
+					else {
+						this->masterPacketProcessing(pkt);
+					}
+				}
+				else if (this->lastEventPktSource == DIRECTION_SLAVE_TO_MASTER) {
+					this->masterPacketProcessing(pkt);
+				}
+				else {
+					pkt->updateSource(DIRECTION_UNKNOWN);
+					this->lastEventPktValid = false;
+					return;
+				}
 			}
 			else {
-				this->masterPacketProcessing(pkt);
+				pkt->updateSource(DIRECTION_UNKNOWN);
+				this->lastEventPktValid = false;
+				return;
 			}
 		}
+		else {
+			pkt->updateSource(DIRECTION_UNKNOWN);
+			this->lastEventPktValid = false;
+			return;
+		}
 	}
+	this->lastEventPktTimestamp = pkt->getTimestamp();
+	this->lastEventPktLength = pkt->extractPayloadLength();
+	this->lastEventPktSource = pkt->getSource();
+	this->lastEventPktValid = true;
 }
 
 void BLEController::attackSynchronizationProcessing(BLEPacket *pkt) {
@@ -2961,7 +3040,8 @@ void BLEController::advertisementPacketProcessing(BLEPacket *pkt) {
 					pkt->extractSCA(),
 					pkt->extractLatency(),
                     pkt->extractWindowOffset(),
-                    pkt->extractWindowSize()
+                    pkt->extractWindowSize(),
+                    true
 				);
 
                 /* Save advertiser address and switch to connection initiation state. */
@@ -3128,7 +3208,8 @@ void BLEController::hopIncrementRecoveryProcessing(uint32_t timestamp, uint8_t s
 					20,
 					6,
                     0,//this->hopInterval,
-                    0xff
+                    0xff,
+                    false
 				);
 
                 /* Send a report when everything has been set. */

@@ -70,7 +70,7 @@ typedef struct BLEConnectionUpdate {
 	uint16_t instant;
 	uint16_t hopInterval;
 	uint8_t windowSize;
-	uint8_t windowOffset;
+	uint16_t windowOffset;
 	uint8_t channelMap[5];
 } BLEConnectionUpdate;
 
@@ -244,6 +244,7 @@ class BLEController : public Controller {
 
 		// Connection specific parameters
 		uint16_t connectionEventCount;
+		bool connectionEventCountKnown;
 		uint8_t hopIncrement;
 		uint16_t hopInterval;
 		bool channelsInUse[37];
@@ -251,6 +252,7 @@ class BLEController : public Controller {
 		BLEConnectionUpdate connectionUpdate;
         BLEPhyUpdate phyUpdate;
 		bool sync;
+		bool anchorConfirmed;
 		uint8_t desyncCounter;
 		uint16_t latency;
 		uint16_t latencyCounter;
@@ -267,6 +269,11 @@ class BLEController : public Controller {
 
 		uint32_t lastMasterTimestamp;
 		uint32_t lastSlaveTimestamp;
+		bool lastEventPktValid;
+		bool provisionalEventSeen;
+		uint32_t lastEventPktTimestamp;
+		uint8_t lastEventPktLength;
+		uint8_t lastEventPktSource;
 
 		ReactiveJammingPattern reactiveJammingPattern;
 		// Sequence numbers
@@ -372,7 +379,7 @@ class BLEController : public Controller {
 		void attachToExistingConnection(uint32_t accessAddress, uint32_t crcInit, uint8_t *channelMap, uint16_t interval, uint8_t hopIncrement);
 
 		// Connection specific methods
-		void followConnection(ChanSelAlg csa, uint16_t hopInterval, uint8_t hopIncrement, uint8_t *channelMap,uint32_t accessAddress,uint32_t crcInit,  int masterSCA,uint16_t latency, uint16_t winOffset, uint8_t winSize);
+		void followConnection(ChanSelAlg csa, uint16_t hopInterval, uint8_t hopIncrement, uint8_t *channelMap,uint32_t accessAddress,uint32_t crcInit,  int masterSCA,uint16_t latency, uint16_t winOffset, uint8_t winSize, bool connectionEventCountKnown);
 
 		void advertise(uint8_t *advertisingData, size_t advertisingDataSize, uint8_t *scanData, size_t scanDataSize, bool connectable, uint32_t interval);
 
@@ -395,7 +402,7 @@ class BLEController : public Controller {
 		void generateAllHoppingSequences();
 
 		void clearConnectionUpdate();
-		void prepareConnectionUpdate(uint16_t instant, uint16_t hopInterval, uint8_t windowSize, uint8_t windowOffset,uint16_t latency);
+		void prepareConnectionUpdate(uint16_t instant, uint16_t hopInterval, uint8_t windowSize, uint16_t windowOffset,uint16_t latency);
 		void prepareConnectionUpdate(uint16_t instant, uint8_t *channelMap);
 		void applyConnectionUpdate();
         void clearPhyUpdate();
