@@ -460,7 +460,7 @@ uint8_t BLEPacket::extractWindowSize() {
 		return this->packetPointer[7];
 	}
     else if (this->isAdvertisement() && (this->extractAdvertisementType() == CONNECT_REQ) && this->packetSize > 16) {
-        return this->packetPointer[14];
+        return this->packetPointer[25];
     }
 	else return 0x00;
 }
@@ -470,7 +470,7 @@ uint16_t BLEPacket::extractWindowOffset() {
 		return (this->packetPointer[8] | (this->packetPointer[9] << 8));
 	}
     else if (this->isAdvertisement() && (this->extractAdvertisementType() == CONNECT_REQ) && this->packetSize > 16) {
-        return this->packetPointer[15] | (this->packetPointer[16] << 8);
+        return this->packetPointer[26] | (this->packetPointer[27] << 8);
     }
 	else return 0x0000;
 }
