@@ -252,7 +252,8 @@ class BLEController : public Controller {
 		BLEConnectionUpdate connectionUpdate;
         BLEPhyUpdate phyUpdate;
 		bool sync;
-		bool anchorConfirmed;
+		bool syncProofRequired;
+		uint32_t syncProofDeadline;
 		uint8_t desyncCounter;
 		uint16_t latency;
 		uint16_t latencyCounter;
@@ -270,7 +271,6 @@ class BLEController : public Controller {
 		uint32_t lastMasterTimestamp;
 		uint32_t lastSlaveTimestamp;
 		bool lastEventPktValid;
-		bool provisionalEventSeen;
 		uint32_t lastEventPktTimestamp;
 		uint8_t lastEventPktLength;
 		uint8_t lastEventPktSource;

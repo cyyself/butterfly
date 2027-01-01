@@ -86,9 +86,9 @@ BLEController::BLEController(Radio *radio) : Controller(radio) {
     /* No retransmission (yet). */
     this->centralRetransmission = false;
     this->connectionEventCountKnown = false;
-    this->anchorConfirmed = false;
     this->lastEventPktValid = false;
-    this->provisionalEventSeen = false;
+    this->syncProofRequired = false;
+    this->syncProofDeadline = 0;
 }
 
 bool BLEController::deleteSequence(uint8_t id) {
@@ -536,9 +536,9 @@ void BLEController::clearPhyUpdate(void) {
 }
 
 void BLEController::applyPhyUpdate(void) {
-	if (!this->connectionEventCountKnown) return;
 	if (this->phyUpdate.type != PHY_UPDATE_NONE &&
-	    (int16_t)(this->connectionEventCount - this->phyUpdate.instant) >= 0) {
+	    ((this->connectionEventCountKnown && (int16_t)(this->connectionEventCount - this->phyUpdate.instant) >= 0) ||
+	     (!this->connectionEventCountKnown && this->desyncCounter >= 3))) {
         /* Update PHY. */
         switch (this->phyUpdate.c2p) {
             // BLE 1M
@@ -613,9 +613,9 @@ void BLEController::applyConnectionUpdate() {
 			this->updateHopInterval(this->connectionUpdate.hopInterval);
 			this->setAnchorPoint(newAnchor);
 			this->sync = false;
-			this->anchorConfirmed = false;
+			this->syncProofRequired = false;
+			this->syncProofDeadline = 0;
 			this->lastEventPktValid = false;
-			this->provisionalEventSeen = false;
 		}
 		else if (this->connectionUpdate.type == UPDATE_TYPE_CHANNEL_MAP_REQUEST) {
 			this->updateChannelsInUse(this->connectionUpdate.channelMap);
@@ -658,9 +658,7 @@ bool BLEController::stopConnection() {
 
 	// We are not synchronized anymore
 	this->sync = false;
-	this->anchorConfirmed = false;
 	this->lastEventPktValid = false;
-	this->provisionalEventSeen = false;
 	// We are not waiting for an update
 	this->clearConnectionUpdate();
 	this->clearPhyUpdate();
@@ -693,17 +691,20 @@ bool BLEController::connectionLost() {
 
 bool BLEController::goToNextChannel() {
 	this->lastEventPktValid = false;
-	this->provisionalEventSeen = false;
 
 	if (this->controllerState != SNIFFING_ADVERTISEMENTS && this->controllerState != SCANNING) {
 		// If we have not observed at least one packet, increase desyncCounter by one, otherwise resets this counter
 		this->desyncCounter = (this->packetCount == 0 ? this->desyncCounter + 1 : 0);
 
-		if (this->controllerState != SIMULATING_MASTER && this->desyncCounter == 1) {
+		if (this->controllerState != SIMULATING_MASTER) {
 
             switch (this->connectionUpdate.type) {
 
                 case UPDATE_TYPE_CHANNEL_MAP_REQUEST:
+                    if (!this->connectionEventCountKnown && this->desyncCounter >= 3) {
+                        this->updateChannelsInUse(this->connectionUpdate.channelMap);
+                        this->clearConnectionUpdate();
+                    }
                     break;
 
 
@@ -719,7 +720,7 @@ bool BLEController::goToNextChannel() {
                  **/
                 case UPDATE_TYPE_CONNECTION_UPDATE_REQUEST:
                     {
-                        if (!this->connectionEventCountKnown && this->controllerState == SNIFFING_CONNECTION && this->csa == CSA1) {
+                        if (this->desyncCounter >= 3 && !this->connectionEventCountKnown && this->controllerState == SNIFFING_CONNECTION && this->csa == CSA1) {
                             /* Compute old and new hop interval in microseconds. */
                             uint32_t now = this->connectionTimer->getLastTimestamp();
                             uint32_t oldInterval = this->hopInterval * 1250UL;
@@ -731,15 +732,11 @@ bool BLEController::goToNextChannel() {
                              * aligned with the real LL instant.  A missed packet with a pending connection
                              * update is therefore handled from elapsed time and channel-sequence phase only.
                              *
-                             * desyncCounter == 1 means the previous timer tick already moved us one channel
-                             * after the last packet we received.  lastAnchorPoint now points to that missed
-                             * old-interval anchor, so recover the last received anchor by going back one old
-                             * interval.
+                             * Previous timer ticks already moved us desyncCounter channels after the last
+                             * received event, so recover the last received anchor by going back desyncCounter
+                             * old intervals.
                              */
-                            uint32_t lastReceivedAnchor = this->lastAnchorPoint;
-                            if (oldInterval > 0 && this->lastAnchorPoint >= oldInterval) {
-                                lastReceivedAnchor -= oldInterval;
-                            }
+                            uint32_t lastReceivedAnchor = this->lastAnchorPoint - (uint32_t)this->desyncCounter * oldInterval;
 
                             /*
                              * Target the next new-interval connection event after now.  If it is too close,
@@ -756,11 +753,11 @@ bool BLEController::goToNextChannel() {
                             }
 
                             /*
-                             * The local channel sequence is already one step after the last received packet.
-                             * Advance only the missing delta so that the selected channel matches the chosen
-                             * future event.
+                             * The local channel sequence is already desyncCounter steps after the last received
+                             * packet. Compute the signed delta so the selected channel matches the chosen future
+                             * event even when targetEventsElapsed < desyncCounter.
                              */
-                            uint32_t additionalSteps = (targetEventsElapsed > 1 ? targetEventsElapsed - 1 : 0);
+                            int deltaSteps = (int)targetEventsElapsed - (int)this->desyncCounter;
                             uint16_t updateInstant = this->connectionUpdate.instant;
 
                             /* Update connection hop interval with the connection update value. */
@@ -769,19 +766,12 @@ bool BLEController::goToNextChannel() {
                             /* Pending connection update has been processed, clear it. */
                             this->clearConnectionUpdate();
 
-                            /*
-                             * Skip missed channels to reach the next expected channel based on the current channel
-                             * map and hop increment.
-                             */
-
-                            if (additionalSteps > 0) {
-                                int channel = this->channel;
-
-                                for (uint32_t i=0; i < additionalSteps; i++) {
-                                    channel = this->nextChannel();
-                                }
-                                this->setChannel(channel);
-                            }
+                            int unmapped = ((int)this->lastUnmappedChannel + deltaSteps * (int)this->hopIncrement) % 37;
+                            if (unmapped < 0) unmapped += 37;
+                            this->unmappedChannel = unmapped;
+                            this->lastUnmappedChannel = unmapped;
+                            int channel = this->channelsInUse[unmapped] ? unmapped : this->remappingTable[unmapped % this->numUsedChannels];
+                            this->setChannel(channel);
 
                             /*
                              * Re-anchor the event counter to the LL instant and the number of events elapsed
@@ -798,9 +788,9 @@ bool BLEController::goToNextChannel() {
                             this->lastPacketCount = this->packetCount;
                             this->packetCount = 0;
                             this->sync = false;
-                            this->anchorConfirmed = false;
+                            this->syncProofRequired = false;
+                            this->syncProofDeadline = 0;
                             this->lastEventPktValid = false;
-                            this->provisionalEventSeen = false;
                             return true;
                         }
                     }
@@ -1595,9 +1585,10 @@ void BLEController::followConnection(
 	this->packetCount = 0;
 	this->connectionEventCount = 0;
 	this->connectionEventCountKnown = connectionEventCountKnown;
-	this->anchorConfirmed = false;
 	this->lastEventPktValid = false;
-	this->provisionalEventSeen = false;
+	uint32_t now = TimerModule::instance->getTimestamp();
+	this->syncProofRequired = (connectionEventCountKnown && winOffset != 0xffff);
+	this->syncProofDeadline = this->syncProofRequired ? (now + transmitWindow + (uint32_t)hopInterval * 1250UL) : 0;
 
 	this->mdCount = 0;
 
@@ -1662,7 +1653,7 @@ void BLEController::followConnection(
 		this->timeoutTimer = this->timerModule->getTimer();
 		this->timeoutTimer->setMode(SINGLE_SHOT);
 		this->timeoutTimer->setCallback((ControllerCallback)&BLEController::checkSynchronization, this);
-		this->timeoutTimer->update(transmitWindowEnd);
+		this->timeoutTimer->update(transmitWindowEnd + 2000);
 		this->timeoutTimer->start();
 	}
 }
@@ -1676,9 +1667,9 @@ bool BLEController::checkSynchronization() {
 
 		// We are not synchronized anymore
 		this->sync = false;
-		this->anchorConfirmed = false;
+		this->syncProofRequired = false;
+		this->syncProofDeadline = 0;
 		this->lastEventPktValid = false;
-		this->provisionalEventSeen = false;
 	
         // Send a connection lost event.
 		this->sendConnectionReport(CONNECTION_LOST);
@@ -2460,9 +2451,7 @@ void BLEController::initializeConnection() {
 	this->packetCount = 0;
 	this->connectionEventCount = 0;
 	this->connectionEventCountKnown = true;
-	this->anchorConfirmed = true;
 	this->lastEventPktValid = false;
-	this->provisionalEventSeen = false;
 
 	// Reset attack status
 	this->attackStatus.attack = BLE_ATTACK_NONE;
@@ -2578,7 +2567,6 @@ void BLEController::connectionInitiationConnectedProcessing(BLEPacket *pkt) {
 	if (!this->sync) {
 		this->sync = true;
 		this->lastEventPktValid = false;
-		this->provisionalEventSeen = false;
 
         bsp_board_led_on(0);
 
@@ -2594,9 +2582,7 @@ void BLEController::connectionInitiationConnectedSlaveProcessing(BLEPacket *pkt)
 
 	if (!this->sync) {
 		this->sync = true;
-		this->anchorConfirmed = true;
 		this->lastEventPktValid = false;
-		this->provisionalEventSeen = false;
 
 		this->setAnchorPoint(pkt->getTimestamp());
 		pkt->setConnectionHandle(0);
@@ -2765,28 +2751,35 @@ void BLEController::slavePacketProcessing(BLEPacket *pkt) {
 
 void BLEController::connectionSynchronizationProcessing(BLEPacket *pkt) {
 	if (!this->sync) {
-		this->sync = true;
-		this->setAnchorPoint(pkt->getTimestamp());
-		this->provisionalEventSeen = true;
-		this->lastEventPktValid = false;
-		pkt->updateSource(DIRECTION_UNKNOWN);
-		return;
-	}
-	else {
-		int32_t relativeTimestamp = (int32_t)(pkt->getTimestamp() - this->lastAnchorPoint);
-		int32_t anchorWindow = 100 + (int32_t)(((uint32_t)this->hopInterval * 1250UL) / 20000UL);
-		int32_t masterWindowEnd = (anchorWindow < BLE_IFS ? anchorWindow : BLE_IFS);
-		// Passive timing cannot distinguish a missed initial central packet from a peripheral response, so direction stays unknown until a known path confirms the anchor.
-		if (!this->anchorConfirmed) {
-			if (!this->provisionalEventSeen) {
-				this->provisionalEventSeen = true;
-				if (relativeTimestamp >= -anchorWindow && relativeTimestamp < masterWindowEnd) {
-					this->setAnchorPoint(pkt->getTimestamp());
-				}
+		if (this->syncProofRequired) {
+			if (pkt->extractSN() == 0 && pkt->extractNESN() == 0 &&
+			    (int32_t)(this->syncProofDeadline - pkt->getTimestamp()) > 0) {
+				this->sync = true;
+				this->setAnchorPoint(pkt->getTimestamp());
+				this->masterPacketProcessing(pkt);
+			}
+			else {
+				pkt->updateSource(DIRECTION_UNKNOWN);
+				this->lastEventPktValid = false;
+				return;
+			}
+		}
+		else {
+			this->sync = true;
+			if (!this->connectionEventCountKnown) {
+				this->setAnchorPoint(pkt->getTimestamp());
 			}
 			pkt->updateSource(DIRECTION_UNKNOWN);
+		}
+	}
+	else {
+		if (!this->connectionEventCountKnown) {
+			pkt->updateSource(DIRECTION_UNKNOWN);
+			this->lastEventPktValid = false;
 			return;
 		}
+		int32_t relativeTimestamp = (int32_t)(pkt->getTimestamp() - this->lastAnchorPoint);
+		int32_t anchorWindow = 100 + (int32_t)(((uint32_t)this->hopInterval * 1250UL) / 20000UL);
 		Phy phy = this->radio->getPhy();
 		if (phy != BLE_1MBITS && phy != BLE_2MBITS) {
 			pkt->updateSource(DIRECTION_UNKNOWN);

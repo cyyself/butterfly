@@ -1,6 +1,6 @@
 PROJECT_NAME     := injectable
 TARGETS          := nrf52840_xxaa
-OUTPUT_DIRECTORY := build
+OUTPUT_DIRECTORY := build/$(PLATFORM)
 DIST_DIRECTORY 	 := dist
 NRFUTIL 		 := nrfutil
 SDK_ROOT		 := ../../.sdks/nRF5_SDK_17.1.0_ddde560/
@@ -42,6 +42,7 @@ ifneq ($(filter $(PLATFORM),BOARD_PCA10059 BOARD_DAWN_RECEIVER2),)
 	CFLAGS += -DPA_ENABLED
 
 ifeq ($(PLATFORM),BOARD_DAWN_RECEIVER2)
+	LINKER_FILE := config/pca10059/dawn-payload.ld
 	CFLAGS += -DBOARD_DAWN_RECEIVER2
 endif
 
@@ -398,8 +399,8 @@ ifeq ($(PLATFORM),BOARD_PCA10059)
 endif
 ifeq ($(PLATFORM),BOARD_DAWN_RECEIVER2)
 	mkdir -p $(DIST_DIRECTORY)
-	cp $(OUTPUT_DIRECTORY)/nrf52840_xxaa.hex $(DIST_DIRECTORY)/butterfly-dawn.hex
-	$(NRFUTIL) pkg generate --hw-version 52 --sd-req 0x00 --application-version 1 --app-boot-validation NO_VALIDATION --application $(OUTPUT_DIRECTORY)/nrf52840_xxaa.hex $(DIST_DIRECTORY)/butterfly-dawn-fwupgrade.zip
+	cp $(OUTPUT_DIRECTORY)/nrf52840_xxaa.hex $(DIST_DIRECTORY)/butterfly-dawn-app.hex
+	cp $(OUTPUT_DIRECTORY)/nrf52840_xxaa.bin $(DIST_DIRECTORY)/butterfly-dawn-app.bin
 endif
 ifeq ($(PLATFORM),BOARD_XIAO_NRF52840)
 	mkdir -p $(DIST_DIRECTORY)
@@ -445,12 +446,9 @@ ifeq ($(PLATFORM),BOARD_PCA10059)
 	@echo "Done :)"
 endif
 ifeq ($(PLATFORM),BOARD_DAWN_RECEIVER2)
-	@echo "Generating DFU package ..."
-	rm -f $(OUTPUT_DIRECTORY)/dfu.zip
-	$(NRFUTIL) pkg generate --hw-version 52 --sd-req 0x00 --application-version 1 --app-boot-validation NO_VALIDATION --application $(OUTPUT_DIRECTORY)/nrf52840_xxaa.hex $(OUTPUT_DIRECTORY)/dfu.zip
-	@echo "Flashing device ..."
-	$(NRFUTIL) dfu usb-serial -pkg $(OUTPUT_DIRECTORY)/dfu.zip -p $(SERIAL_PORT) -b 115200
-	@echo "Done :)"
+	@echo "Dawn payload is linked at 0x30000 and must be flashed through the resident chainloader:"
+	@echo "  python3 ../nrf-chainloader/update.py --serial <serial> --image dist/butterfly-dawn-app.bin"
+	@exit 1
 endif
 ifeq ($(PLATFORM),BOARD_XIAO_NRF52840)
 	@echo "Generating DFU package ..."

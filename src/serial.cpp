@@ -59,6 +59,28 @@ void SerialComm::cdcAcmHandler(app_usbd_class_inst_t const * p_inst, app_usbd_cd
             size = app_usbd_cdc_acm_rx_size(&m_app_cdc_acm);
             if (size > 0)
             {
+#ifdef BOARD_DAWN_RECEIVER2
+                static uint8_t dfu_match = 0;
+                static const uint8_t dfu_cmd[] = "WHAD_DFU";
+                for (int i = 0; i < size; i++)
+                {
+                    if (instance->rxBuffer[i] == dfu_cmd[dfu_match])
+                    {
+                        dfu_match++;
+                        if (dfu_match == (sizeof(dfu_cmd) - 1))
+                        {
+                            NRF_POWER->GPREGRET = 0x6C;
+                            __DSB();
+                            NVIC_SystemReset();
+                        }
+                    }
+                    else
+                    {
+                        dfu_match = (instance->rxBuffer[i] == dfu_cmd[0]) ? 1 : 0;
+                    }
+                }
+#endif
+
                 /* Forward read data to WHAD library. */
                 whad_transport_data_received(instance->rxBuffer, size);
             }

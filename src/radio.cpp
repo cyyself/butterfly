@@ -316,7 +316,6 @@ Phy Radio::getPhy() {
 
 bool Radio::setPhy(Phy phy) {
     this->phy = phy;
-    this->generateModeRegister();
     return true;
 }
 
@@ -561,6 +560,7 @@ bool Radio::setPrefixes(uint8_t a,uint8_t b,uint8_t c, uint8_t d, uint8_t e, uin
 
 bool Radio::disable() {
 	bool success = false;
+	NRF_RADIO->SHORTS = 0;
 	if (NRF_RADIO->STATE > 0)
 	{
 		NVIC_ClearPendingIRQ(RADIO_IRQn);
@@ -570,6 +570,7 @@ bool Radio::disable() {
 		NRF_RADIO->TASKS_EDSTOP = 1;
 		NRF_RADIO->TASKS_DISABLE = 1;
 		while (NRF_RADIO->EVENTS_DISABLED == 0) {}
+		NRF_RADIO->EVENTS_DISABLED = 0;
 		success = true;
 	}
 	return success;
@@ -961,7 +962,8 @@ bool Radio::generatePcnf0Register() {
 	}
 	NRF_RADIO->PCNF0 =  ((this->header).s0 << RADIO_PCNF0_S0LEN_Pos)
 	| ((this->header).length << RADIO_PCNF0_LFLEN_Pos)
-	| ((this->header).s1 << RADIO_PCNF0_S1LEN_Pos);
+	| ((this->header).s1 << RADIO_PCNF0_S1LEN_Pos)
+	| ((this->phy == BLE_2MBITS ? RADIO_PCNF0_PLEN_16bit : RADIO_PCNF0_PLEN_8bit) << RADIO_PCNF0_PLEN_Pos);
 	return true;
 }
 
@@ -1036,6 +1038,8 @@ bool Radio::fastFrequencyChange(int frequency,uint8_t iv) {
 	this->frequency = frequency;
 	NRF_RADIO->DATAWHITEIV = iv;
 	this->whiteningDataIv = iv;
+	this->generateModeRegister();
+	this->generatePcnf0Register();
 
 	NVIC_ClearPendingIRQ(RADIO_IRQn);
 	NVIC_EnableIRQ(RADIO_IRQn);
@@ -1244,7 +1248,6 @@ extern "C" void RADIO_IRQHandler(void) {
 		}
 	if (NRF_RADIO->EVENTS_READY) {
 		NRF_RADIO->EVENTS_READY = 0;
-		NRF_RADIO->TASKS_START = 1;
 	}
 
 	if (NRF_RADIO->EVENTS_BCMATCH) {
@@ -1430,6 +1433,5 @@ extern "C" void RADIO_IRQHandler(void) {
 				}
 			}
 		}
-		NRF_RADIO->TASKS_START = 1;
 	}
 }
